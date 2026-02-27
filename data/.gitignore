@@ -1,0 +1,5 @@
+# ignore normalized rsync output
+*.jsonl
+
+# keep this file so the directory exists in git
+!.gitignore

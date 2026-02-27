@@ -1,0 +1,5 @@
+# ignore all rsync runner logs
+*.log
+
+# keep this file so the directory exists in git
+!.gitignore

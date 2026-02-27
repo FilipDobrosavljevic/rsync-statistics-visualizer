@@ -1,0 +1,66 @@
+{
+  "index_patterns": ["rsync-*"],
+  "priority": 500,
+  "template": {
+    "settings": {
+      "index.refresh_interval": "1s"
+    },
+    "mappings": {
+      "properties": {
+        "@timestamp": { "type": "date" },
+
+        "event": {
+          "properties": {
+            "dataset": { "type": "keyword" },
+
+            "category": { "type": "keyword" },
+            "type": { "type": "keyword" },
+
+            "outcome": { "type": "keyword" },
+            "duration": { "type": "long" },
+            "duration_ms": { "type": "double" },
+            "duration_s": { "type": "double" }
+          }
+        },
+
+        "file": {
+          "properties": {
+            "path": { "type": "keyword" },
+            "name": { "type": "keyword" },
+            "size": { "type": "long" },
+
+            "size_kb": { "type": "double" },
+            "size_mb": { "type": "double" },
+            "size_gb": { "type": "double" }
+          }
+        },
+
+        "host": {
+          "properties": {
+            "name": { "type": "keyword" }
+          }
+        },
+
+        "rsync": {
+          "properties": {
+            "session": { "type": "long" },
+            "transfer": {
+              "properties": {
+                "percent": { "type": "integer" },
+                "rate_bytes_per_sec": { "type": "double" },
+                "rate_mbs": { "type": "double" },
+                "rate_mbps": { "type": "double" }
+              }
+            },
+            "integrity": {
+              "properties": {
+                "current": { "type": "integer" },
+                "total": { "type": "integer" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

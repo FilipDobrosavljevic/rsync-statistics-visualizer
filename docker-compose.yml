@@ -1,0 +1,168 @@
+services:
+  # generates self-signed certs (CA + instance certs) into the shared es-certs volume.
+  # we only use the Kibana certs for HTTPS on Kibana.
+  elastic-certs:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    container_name: elastic-certs
+    user: "0"
+    volumes:
+      - es-certs:/usr/share/elasticsearch/config/certs
+      - ./es-setup/generate_certs.sh:/usr/local/bin/generate_certs.sh:ro
+    command: ["/usr/local/bin/generate_certs.sh"]
+    restart: "no"
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    container_name: elasticsearch
+    depends_on:
+      elastic-certs:
+        condition: service_completed_successfully
+    environment:
+      - discovery.type=single-node
+
+      # security on (users/roles), but HTTP TLS off
+      - xpack.security.enabled=true
+      - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+
+      # bootstrap password for the elastic user
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+
+      - ES_JAVA_OPTS=-Xms1g -Xmx1g
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS -u elastic:${ELASTIC_PASSWORD} http://127.0.0.1:9200 >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+    restart: unless-stopped
+
+  # init step 1: set kibana_system password + install index template
+  es-init:
+    image: curlimages/curl:8.10.1
+    container_name: es-init
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - KIBANA_SYSTEM_PASSWORD=${KIBANA_SYSTEM_PASSWORD}
+    volumes:
+      - ./es-setup/logs-rsync-index-template.json:/tmp/template.json:ro
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+
+        echo "Setting kibana_system password..."
+        curl -fsS -u "elastic:${ELASTIC_PASSWORD}" \
+          -X POST "http://elasticsearch:9200/_security/user/kibana_system/_password" \
+          -H "Content-Type: application/json" \
+          -d "{\"password\":\"${KIBANA_SYSTEM_PASSWORD}\"}"
+        echo ""
+
+        echo "Installing rsync-* index template..."
+        curl -fsS -u "elastic:${ELASTIC_PASSWORD}" \
+          -X PUT "http://elasticsearch:9200/_index_template/logs-rsync-index-template" \
+          -H "Content-Type: application/json" \
+          --data-binary @/tmp/template.json
+        echo ""
+
+        echo "es-init done."
+    restart: "no"
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.15.3
+    container_name: kibana
+    depends_on:
+      es-init:
+        condition: service_completed_successfully
+    environment:
+      # Kibana -> Elasticsearch via kibana_system user (NO service token)
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - ELASTICSEARCH_USERNAME=kibana_system
+      - ELASTICSEARCH_PASSWORD=${KIBANA_SYSTEM_PASSWORD}
+
+      # Kibana HTTPS (self-signed certs from elastic-certs)
+      - SERVER_SSL_ENABLED=true
+      - SERVER_SSL_CERTIFICATE=/usr/share/kibana/config/certs/kibana/kibana.crt
+      - SERVER_SSL_KEY=/usr/share/kibana/config/certs/kibana/kibana.key
+
+      # disable telemetry / usage collection prompts
+      - TELEMETRY_ENABLED=false
+      - TELEMETRY_OPTIN=false
+      - NEWSFEED_ENABLED=false
+      - XPACK_TELEMETRY_ENABLED=false
+
+      # required encryption keys (must be 32+ chars; use one stable value)
+      - XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
+      - XPACK_SECURITY_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
+      - XPACK_REPORTING_ENCRYPTIONKEY=${KIBANA_ENCRYPTION_KEY}
+    volumes:
+      - es-certs:/usr/share/kibana/config/certs:ro
+    ports:
+      - "5601:5601"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsSk https://127.0.0.1:5601/api/status >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 120
+    restart: unless-stopped
+
+  # init step 2: import Kibana saved objects after Kibana is healthy
+  kibana-init:
+    image: curlimages/curl:8.10.1
+    container_name: kibana-init
+    depends_on:
+      kibana:
+        condition: service_healthy
+    environment:
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+    volumes:
+      - ./es-setup/kibana/rsync-kibana-objects.ndjson:/tmp/rsync-kibana-objects.ndjson:ro
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        echo "Importing Kibana saved objects (overwrite=true)..."
+        curl -fsSk -u "elastic:${ELASTIC_PASSWORD}" \
+          -X POST "https://kibana:5601/api/saved_objects/_import?overwrite=true" \
+          -H "kbn-xsrf: true" \
+          -F file=@/tmp/rsync-kibana-objects.ndjson
+        echo ""
+        echo "kibana-init done."
+    restart: "no"
+
+  logstash:
+    image: docker.elastic.co/logstash/logstash:8.15.3
+    container_name: logstash
+    environment:
+      - LS_JAVA_OPTS=-Xms512m -Xmx512m
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD}
+      - xpack.monitoring.enabled=true
+      - xpack.monitoring.elasticsearch.hosts=http://elasticsearch:9200
+      - xpack.monitoring.elasticsearch.username=elastic
+      - xpack.monitoring.elasticsearch.password=${ELASTIC_PASSWORD}
+    volumes:
+      - ./logstash/pipeline/logstash.conf:/usr/share/logstash/pipeline/logstash.conf:ro
+      - ./data:/data:ro
+      - logstash-data:/usr/share/logstash/data
+    depends_on:
+      kibana-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  es-data:
+  logstash-data:
+  es-certs:
